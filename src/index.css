@@ -333,3 +333,65 @@ h1, h2, h3, h4, h5, h6 {
   from { opacity: 0; transform: translateY(20px); }
   to { opacity: 1; transform: translateY(0); }
 }
+
+/* ==========================================================================
+   RESPONSIVE MEDIA QUERIES & BREAKPOINTS
+   Coverage: Mobile, Tablet, Standard PC, 2K Displays, and 4K Ultra-HD
+   ========================================================================== */
+
+/* 1. Mobile (Small & Extra Small) - Up to 479px (e.g. 320x568, 375x667, 390x844) */
+@media (max-width: 479px) {
+  .main-content {
+    padding: 1rem 0.75rem 2rem 0.75rem;
+  }
+  .modal-content {
+    padding: 1.25rem;
+  }
+  h1 { font-size: 1.75rem; }
+  h2 { font-size: 1.35rem; }
+}
+
+/* 2. Mobile (Large / Landscape) - 480px to 767px */
+@media (min-width: 480px) and (max-width: 767px) {
+  .main-content {
+    padding: 1.5rem 1rem 3rem 1rem;
+  }
+}
+
+/* 3. Tablet (Portrait & Landscape) - 768px to 1024px (e.g. iPad 768x1024, 1024x768) */
+@media (min-width: 768px) and (max-width: 1024px) {
+  .main-content {
+    max-width: 960px;
+    padding: 2rem 1.5rem;
+  }
+}
+
+/* 4. Standard PC / Laptop (Full HD) - 1025px to 1535px (e.g. 1366x768, 1920x1080) */
+@media (min-width: 1025px) and (max-width: 1535px) {
+  .main-content {
+    max-width: 1280px;
+  }
+}
+
+/* 5. 2K Displays (QHD) - 1536px to 2559px (e.g. 2560x1440 resolution) */
+@media (min-width: 1536px) and (max-width: 2559px) {
+  .main-content {
+    max-width: 1600px;
+    padding: 2.5rem 2rem 5rem 2rem;
+  }
+  body {
+    font-size: 17px;
+  }
+}
+
+/* 6. 4K & Ultra-Wide Displays (UHD) - 2560px and above (e.g. 3840x2160 resolution) */
+@media (min-width: 2560px) {
+  .main-content {
+    max-width: 2200px;
+    padding: 3.5rem 3rem 6rem 3rem;
+  }
+  body {
+    font-size: 19px;
+  }
+}
+

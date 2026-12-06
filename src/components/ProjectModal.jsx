@@ -1,8 +1,18 @@
-import React, { useState } from 'react';
-import api from '../api';
-import { X, FolderPlus, AlertTriangle, Sparkles, CheckCircle2 } from 'lucide-react';
+import { useState } from 'react';
+import { projectsApi } from '../api';
+import { useAuth } from '../context/AuthContext';
+import { canCreateProject, isPlanUnlimited } from '../utils/rbac';
+import { X, FolderPlus, AlertTriangle, Sparkles } from 'lucide-react';
 
-const ProjectModal = ({ isOpen, onClose, onProjectCreated, openBillingModal, currentCount, maxProjects, userPlan }) => {
+const ProjectModal = ({
+  isOpen,
+  onClose,
+  onProjectCreated,
+  openBillingModal,
+  currentCount,
+  maxProjects,
+}) => {
+  const { user } = useAuth();
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [status, setStatus] = useState('In Progress');
@@ -12,7 +22,9 @@ const ProjectModal = ({ isOpen, onClose, onProjectCreated, openBillingModal, cur
 
   if (!isOpen) return null;
 
-  const isFreePlanAndLimited = userPlan === 'free' && currentCount >= maxProjects;
+  const isUnlimited = isPlanUnlimited(user);
+  const allowedToCreate = canCreateProject(user, currentCount, maxProjects);
+  const isBlockedByPlan = !isUnlimited && (!allowedToCreate || limitReached);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -20,11 +32,12 @@ const ProjectModal = ({ isOpen, onClose, onProjectCreated, openBillingModal, cur
     setLoading(true);
 
     try {
-      const res = await api.post('/projects', { title, description, status });
-      if (res.data.success) {
+      const { data } = await projectsApi.create({ title, description, status });
+      if (data?.success) {
         setTitle('');
         setDescription('');
         setStatus('In Progress');
+        setLimitReached(false);
         onProjectCreated();
         onClose();
       }
@@ -33,7 +46,7 @@ const ProjectModal = ({ isOpen, onClose, onProjectCreated, openBillingModal, cur
         setLimitReached(true);
         setError(err.response.data.message);
       } else {
-        setError(err.response?.data?.message || 'Failed to create project');
+        setError(err.response?.data?.message || 'Failed to create project.');
       }
     } finally {
       setLoading(false);
@@ -41,110 +54,142 @@ const ProjectModal = ({ isOpen, onClose, onProjectCreated, openBillingModal, cur
   };
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div className="modal-content" onClick={(e) => e.stopPropagation()}>
-        
-        {/* Header */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.25rem' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-            <div style={{ background: 'rgba(99,102,241,0.15)', padding: '0.5rem', borderRadius: '10px', color: 'var(--primary-light)' }}>
-              <FolderPlus style={{ width: '22px', height: '22px' }} />
-            </div>
-            <div>
-              <h2 style={{ fontSize: '1.3rem', fontWeight: 700 }}>Create New Project</h2>
-              <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                {userPlan === 'pro' ? 'Pro Plan: Unlimited Projects' : `Free Starter: ${currentCount}/${maxProjects} Used`}
+    <div
+      className="modal fade show d-block pb-modal-backdrop"
+      tabIndex="-1"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="project-modal-title"
+      onClick={onClose}
+    >
+      <div className="modal-dialog modal-dialog-centered" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-content pb-modal-panel p-6 text-slate-100">
+          {/* Header */}
+          <div className="mb-4 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-400">
+                <FolderPlus className="h-5 w-5" />
               </span>
+              <div>
+                <h2 id="project-modal-title" className="m-0 text-xl font-bold text-white">
+                  Create New Project
+                </h2>
+                <span className="text-xs text-slate-400">
+                  {isUnlimited
+                    ? 'Pro Plan: Unlimited Projects'
+                    : `Free Starter: ${currentCount} / ${maxProjects} Used`}
+                </span>
+              </div>
             </div>
+
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close create project modal"
+              className="btn btn-sm btn-outline-secondary rounded-circle border-white/15 bg-white/5 p-2 text-slate-300 hover:bg-white/10"
+            >
+              <X className="h-4 w-4" />
+            </button>
           </div>
-          <button onClick={onClose} className="btn btn-secondary" style={{ padding: '0.4rem', borderRadius: '50%' }}>
-            <X style={{ width: '18px', height: '18px' }} />
-          </button>
+
+          {/* Plan Limit Warning Banner */}
+          {isBlockedByPlan && (
+            <div className="alert alert-warning mb-4 flex flex-col gap-2.5 border-amber-400/35 bg-amber-500/10 text-amber-200" role="alert">
+              <div className="flex items-center gap-2 font-bold text-amber-300">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                <span>PlanBoard Limit Reached ({currentCount}/{maxProjects} Projects)</span>
+              </div>
+              <p className="m-0 text-xs leading-relaxed text-amber-100/90">
+                Your Free Starter plan allows up to {maxProjects} active projects. Upgrade to Pro to unlock unlimited projects and priority processing.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  openBillingModal();
+                }}
+                className="btn pb-btn-pro btn-sm flex w-full items-center justify-center gap-2 rounded-lg py-2"
+              >
+                <Sparkles className="h-4 w-4" />
+                <span>Upgrade to Pro (Unlimited)</span>
+              </button>
+            </div>
+          )}
+
+          {error && !limitReached && (
+            <div className="alert alert-danger border-rose-500/40 bg-rose-500/15 py-2 text-sm text-rose-300" role="alert">
+              {error}
+            </div>
+          )}
+
+          {/* Project Form */}
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div>
+              <label htmlFor="project-title" className="form-label text-xs font-semibold uppercase tracking-wider text-slate-400">
+                Project Title *
+              </label>
+              <input
+                id="project-title"
+                type="text"
+                required
+                disabled={isBlockedByPlan}
+                placeholder="e.g. Multi-Tenant SaaS Analytics"
+                className="form-control border-white/10 bg-slate-900/90 py-2.5 text-white placeholder:text-slate-500"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+              />
+            </div>
+
+            <div>
+              <label htmlFor="project-description" className="form-label text-xs font-semibold uppercase tracking-wider text-slate-400">
+                Description (Optional)
+              </label>
+              <textarea
+                id="project-description"
+                rows={3}
+                disabled={isBlockedByPlan}
+                placeholder="Describe scope, milestones, or deliverables..."
+                className="form-control border-white/10 bg-slate-900/90 py-2.5 text-white placeholder:text-slate-500"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+              />
+            </div>
+
+            <div>
+              <label htmlFor="project-status" className="form-label text-xs font-semibold uppercase tracking-wider text-slate-400">
+                Status
+              </label>
+              <select
+                id="project-status"
+                disabled={isBlockedByPlan}
+                className="form-select border-white/10 bg-slate-900/90 py-2.5 text-white"
+                value={status}
+                onChange={(e) => setStatus(e.target.value)}
+              >
+                <option value="In Progress">In Progress</option>
+                <option value="Completed">Completed</option>
+                <option value="On Hold">On Hold</option>
+              </select>
+            </div>
+
+            <div className="flex gap-3 pt-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="btn btn-outline-secondary w-50 rounded-lg border-white/10 bg-white/5 py-2.5 text-slate-200"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={loading || isBlockedByPlan}
+                className="btn btn-primary w-50 rounded-lg bg-gradient-to-r from-indigo-500 to-violet-600 border-0 py-2.5 font-semibold"
+              >
+                {loading ? 'Creating...' : 'Create Project'}
+              </button>
+            </div>
+          </form>
         </div>
-
-        {/* Plan Limit Error Warning Banner */}
-        {(isFreePlanAndLimited || limitReached) && (
-          <div className="alert-banner alert-warning" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: '0.75rem' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 700 }}>
-              <AlertTriangle style={{ width: '18px', height: '18px', color: '#fbbf24' }} />
-              Plan Board Limit Reached ({currentCount}/{maxProjects} Projects)
-            </div>
-            <p style={{ fontSize: '0.85rem', color: '#fef08a' }}>
-              Your Free Starter plan allows a maximum of 3 projects. Upgrade to Pro for unlimited project creation, priority processing, and analytics!
-            </p>
-            <button
-              onClick={() => { onClose(); openBillingModal(); }}
-              className="btn btn-pro"
-              style={{ width: '100%', fontSize: '0.85rem', padding: '0.65rem' }}
-            >
-              <Sparkles style={{ width: '16px', height: '16px' }} />
-              Upgrade to Pro (Unlimited)
-            </button>
-          </div>
-        )}
-
-        {error && !limitReached && (
-          <div className="alert-banner alert-warning" style={{ color: '#f87171', backgroundColor: 'rgba(239,68,68,0.15)' }}>
-            {error}
-          </div>
-        )}
-
-        {/* Form */}
-        <form onSubmit={handleSubmit}>
-          <div className="form-group">
-            <label className="form-label">Project Title *</label>
-            <input
-              type="text"
-              required
-              disabled={isFreePlanAndLimited}
-              placeholder="e.g. Next.js SaaS Dashboard UI"
-              className="form-input"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-            />
-          </div>
-
-          <div className="form-group">
-            <label className="form-label">Description (Optional)</label>
-            <textarea
-              rows={3}
-              disabled={isFreePlanAndLimited}
-              placeholder="Describe the scope, objectives, or milestones..."
-              className="form-textarea"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-            />
-          </div>
-
-          <div className="form-group">
-            <label className="form-label">Status</label>
-            <select
-              disabled={isFreePlanAndLimited}
-              className="form-select"
-              value={status}
-              onChange={(e) => setStatus(e.target.value)}
-            >
-              <option value="In Progress">In Progress</option>
-              <option value="Completed">Completed</option>
-              <option value="On Hold">On Hold</option>
-            </select>
-          </div>
-
-          <div style={{ display: 'flex', gap: '0.75rem', marginTop: '1.5rem' }}>
-            <button type="button" onClick={onClose} className="btn btn-secondary" style={{ flex: 1 }}>
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={loading || isFreePlanAndLimited}
-              className="btn btn-primary"
-              style={{ flex: 1 }}
-            >
-              {loading ? 'Creating...' : 'Create Project'}
-            </button>
-          </div>
-        </form>
-
       </div>
     </div>
   );

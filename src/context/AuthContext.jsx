@@ -1,69 +1,78 @@
-import React, { createContext, useState, useEffect, useContext } from 'react';
-import api from '../api';
+import { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { authApi, TOKEN_STORAGE_KEY } from '../api';
+import { hasPermission as checkPermission, hasRole as checkRole } from '../utils/rbac';
 
-const AuthContext = createContext();
+const AuthContext = createContext(null);
 
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
-  const [token, setToken] = useState(localStorage.getItem('planboard_token') || '');
-  const [loading, setLoading] = useState(true);
+  const [token, setToken] = useState(() => localStorage.getItem(TOKEN_STORAGE_KEY) || '');
+  const [loading, setLoading] = useState(Boolean(localStorage.getItem(TOKEN_STORAGE_KEY)));
 
-  // Load user profile if token exists
+  const logout = useCallback(() => {
+    localStorage.removeItem(TOKEN_STORAGE_KEY);
+    setToken('');
+    setUser(null);
+  }, []);
+
+  const fetchMe = useCallback(async () => {
+    try {
+      setLoading(true);
+      const { data } = await authApi.me();
+      if (data?.success) {
+        setUser(data.user);
+      }
+    } catch (err) {
+      console.error('Session verification failed:', err);
+      logout();
+    } finally {
+      setLoading(false);
+    }
+  }, [logout]);
+
   useEffect(() => {
     if (token) {
       fetchMe();
     } else {
       setLoading(false);
     }
-  }, [token]);
+  }, [token, fetchMe]);
 
-  const fetchMe = async () => {
-    try {
-      setLoading(true);
-      const res = await api.get('/auth/me');
-      if (res.data.success) {
-        setUser(res.data.user);
-      }
-    } catch (err) {
-      console.error('Fetch user failed:', err);
-      logout();
-    } finally {
-      setLoading(false);
+  useEffect(() => {
+    const handleUnauthorized = () => logout();
+    window.addEventListener('planboard:unauthorized', handleUnauthorized);
+    return () => window.removeEventListener('planboard:unauthorized', handleUnauthorized);
+  }, [logout]);
+
+  const persistSession = (data) => {
+    if (data?.success && data?.token) {
+      localStorage.setItem(TOKEN_STORAGE_KEY, data.token);
+      setToken(data.token);
+      setUser(data.user);
     }
+    return data;
   };
 
   const login = async (email, password) => {
-    const res = await api.post('/auth/login', { email, password });
-    if (res.data.success) {
-      localStorage.setItem('planboard_token', res.data.token);
-      setToken(res.data.token);
-      setUser(res.data.user);
-      return res.data;
-    }
+    const { data } = await authApi.login({ email, password });
+    return persistSession(data);
   };
 
   const register = async (name, email, password) => {
-    const res = await api.post('/auth/register', { name, email, password });
-    if (res.data.success) {
-      localStorage.setItem('planboard_token', res.data.token);
-      setToken(res.data.token);
-      setUser(res.data.user);
-      return res.data;
-    }
-  };
-
-  const logout = () => {
-    localStorage.removeItem('planboard_token');
-    setToken('');
-    setUser(null);
+    const { data } = await authApi.register({ name, email, password });
+    return persistSession(data);
   };
 
   const updateUserPlan = (updatedUser) => {
-    setUser((prev) => ({
-      ...prev,
-      ...updatedUser,
-    }));
+    setUser((prev) => (prev ? { ...prev, ...updatedUser } : updatedUser));
   };
+
+  const syncProjectsCount = useCallback((count) => {
+    setUser((prev) => (prev ? { ...prev, projectsCount: count } : prev));
+  }, []);
+
+  const hasRole = useCallback((roles) => checkRole(user, roles), [user]);
+  const hasPermission = useCallback((permission) => checkPermission(user, permission), [user]);
 
   return (
     <AuthContext.Provider
@@ -76,6 +85,9 @@ export const AuthProvider = ({ children }) => {
         logout,
         fetchMe,
         updateUserPlan,
+        syncProjectsCount,
+        hasRole,
+        hasPermission,
       }}
     >
       {children}
@@ -83,4 +95,10 @@ export const AuthProvider = ({ children }) => {
   );
 };
 
-export const useAuth = () => useContext(AuthContext);
+export const useAuth = () => {
+  const ctx = useContext(AuthContext);
+  if (!ctx) {
+    throw new Error('useAuth must be used within an AuthProvider');
+  }
+  return ctx;
+};

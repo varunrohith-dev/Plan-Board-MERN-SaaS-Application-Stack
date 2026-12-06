@@ -1,10 +1,42 @@
-import React, { useState, useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
-import api from '../api';
-import { FolderPlus, Search, Filter, Trash2, Sparkles, AlertCircle, Layers, CheckCircle2, Clock, PauseCircle, ArrowUpRight } from 'lucide-react';
+import { projectsApi } from '../api';
+import { isPlanUnlimited, PERMISSIONS } from '../utils/rbac';
+import {
+  FolderPlus,
+  Search,
+  Trash2,
+  Sparkles,
+  Layers,
+  CheckCircle2,
+  Clock,
+  PauseCircle,
+} from 'lucide-react';
 
-const Dashboard = ({ openProjectModal, openBillingModal, refreshTrigger }) => {
-  const { user } = useAuth();
+const STATUS_OPTIONS = ['All', 'In Progress', 'Completed', 'On Hold'];
+
+const STATUS_STYLES = {
+  Completed: {
+    badgeClass: 'border border-emerald-400/35 bg-emerald-500/15 text-emerald-300',
+    Icon: CheckCircle2,
+  },
+  'On Hold': {
+    badgeClass: 'border border-amber-400/35 bg-amber-500/15 text-amber-300',
+    Icon: PauseCircle,
+  },
+  'In Progress': {
+    badgeClass: 'border border-cyan-400/35 bg-cyan-500/15 text-cyan-300',
+    Icon: Clock,
+  },
+};
+
+const Dashboard = ({
+  openProjectModal,
+  openBillingModal,
+  refreshTrigger,
+  onQuotaSync,
+}) => {
+  const { user, syncProjectsCount, hasPermission } = useAuth();
   const [projects, setProjects] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -12,208 +44,245 @@ const Dashboard = ({ openProjectModal, openBillingModal, refreshTrigger }) => {
   const [count, setCount] = useState(0);
   const [maxProjects, setMaxProjects] = useState(3);
 
-  useEffect(() => {
-    fetchProjects();
-  }, [refreshTrigger, user]);
-
-  const fetchProjects = async () => {
+  const fetchProjects = useCallback(async () => {
     try {
       setLoading(true);
-      const res = await api.get('/projects');
-      if (res.data.success) {
-        setProjects(res.data.projects);
-        setCount(res.data.count);
-        setMaxProjects(res.data.maxProjects);
+      const { data } = await projectsApi.list();
+      if (data?.success) {
+        setProjects(data.projects || []);
+        setCount(data.count ?? 0);
+        setMaxProjects(data.maxProjects ?? 3);
+        syncProjectsCount(data.count ?? 0);
+        onQuotaSync?.({ count: data.count ?? 0, maxProjects: data.maxProjects ?? 3 });
       }
     } catch (err) {
       console.error('Fetch projects error:', err);
     } finally {
       setLoading(false);
     }
-  };
+  }, [syncProjectsCount, onQuotaSync]);
+
+  useEffect(() => {
+    fetchProjects();
+  }, [fetchProjects, refreshTrigger, user?.plan]);
 
   const handleDelete = async (id, title) => {
     if (!window.confirm(`Are you sure you want to delete "${title}"?`)) return;
 
     try {
-      const res = await api.delete(`/projects/${id}`);
-      if (res.data.success) {
-        setProjects(projects.filter((p) => p._id !== id));
-        setCount((prev) => Math.max(0, prev - 1));
+      const { data } = await projectsApi.remove(id);
+      if (data?.success) {
+        const nextCount = Math.max(0, count - 1);
+        setProjects((prev) => prev.filter((p) => p._id !== id));
+        setCount(nextCount);
+        syncProjectsCount(nextCount);
+        onQuotaSync?.({ count: nextCount, maxProjects });
       }
     } catch (err) {
-      alert(err.response?.data?.message || 'Failed to delete project');
+      window.alert(err.response?.data?.message || 'Failed to delete project');
     }
   };
 
   const filteredProjects = projects.filter((p) => {
-    const matchesSearch = p.title.toLowerCase().includes(search.toLowerCase()) ||
-                          p.description.toLowerCase().includes(search.toLowerCase());
+    const query = search.trim().toLowerCase();
+    const matchesSearch =
+      !query ||
+      p.title?.toLowerCase().includes(query) ||
+      p.description?.toLowerCase().includes(query);
     const matchesStatus = statusFilter === 'All' || p.status === statusFilter;
     return matchesSearch && matchesStatus;
   });
 
-  const isPro = user?.plan === 'pro';
-  const usagePercentage = isPro ? 10 : Math.min(100, Math.round((count / maxProjects) * 100));
+  const isPro = isPlanUnlimited(user);
+  const usagePercentage = isPro
+    ? 100
+    : Math.min(100, Math.round((count / Math.max(1, maxProjects)) * 100));
+  const isAtCapacity = !isPro && count >= maxProjects;
+  const canDelete = hasPermission(PERMISSIONS.PROJECTS_DELETE);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '2rem' }}>
-      
-      {/* Top Usage & Hero Banner */}
-      <div className="glass-card glass-card-glow" style={{ padding: '2rem', display: 'flex', flexDirection: 'column', gap: '1.25rem', background: 'linear-gradient(135deg, rgba(15, 23, 42, 0.9) 0%, rgba(30, 41, 59, 0.8) 100%)' }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '1rem' }}>
+    <section aria-label="Project workspace" className="flex flex-col gap-6">
+      {/* Plan Capacity Banner */}
+      <div className="pb-glass-card pb-glass-glow bg-gradient-to-br from-slate-900/90 to-slate-800/75 p-6 md:p-8">
+        <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-              <span className={`badge ${isPro ? 'badge-pro' : 'badge-free'}`}>
-                {isPro ? <Sparkles style={{ width: '12px', height: '12px' }} /> : null}
+            <div className="flex items-center gap-2.5">
+              <span
+                className={`badge rounded-pill px-2.5 py-1 text-xs font-bold tracking-wider ${
+                  isPro
+                    ? 'border border-purple-400/40 bg-purple-500/20 text-purple-300'
+                    : 'border border-slate-400/30 bg-slate-500/20 text-slate-300'
+                }`}
+              >
+                {isPro && <Sparkles className="me-1 inline h-3 w-3" />}
                 {user?.plan?.toUpperCase()} PLAN
               </span>
-              <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Project Allocation</span>
+              <span className="text-sm text-slate-400">Project Allocation</span>
             </div>
-            <h2 style={{ fontSize: '1.75rem', fontWeight: 800, marginTop: '0.4rem' }}>
-              {isPro ? 'Unlimited Project Slots Unlocked' : `${count} of ${maxProjects} Active Projects Used`}
+            <h2 className="mt-2 mb-0 text-2xl font-extrabold text-white md:text-3xl">
+              {isPro
+                ? 'Unlimited Project Slots Unlocked'
+                : `${count} of ${maxProjects} Active Projects Used`}
             </h2>
           </div>
 
-          <div style={{ display: 'flex', gap: '0.75rem' }}>
+          <div className="flex flex-wrap items-center gap-2.5">
             {!isPro && (
-              <button onClick={openBillingModal} className="btn btn-pro">
-                <Sparkles style={{ width: '16px', height: '16px' }} />
-                Upgrade to Pro (Unlimited)
+              <button
+                type="button"
+                onClick={openBillingModal}
+                className="btn pb-btn-pro flex items-center gap-2 rounded-lg px-4 py-2.5 text-sm"
+              >
+                <Sparkles className="h-4 w-4" />
+                <span>Upgrade to Pro (Unlimited)</span>
               </button>
             )}
 
-            <button onClick={openProjectModal} className="btn btn-primary">
-              <FolderPlus style={{ width: '18px', height: '18px' }} />
-              + Create New Project
+            <button
+              type="button"
+              onClick={openProjectModal}
+              className="btn btn-primary flex items-center gap-2 rounded-lg bg-gradient-to-r from-indigo-500 to-violet-600 border-0 px-4 py-2.5 text-sm font-semibold shadow-lg shadow-indigo-500/30"
+            >
+              <FolderPlus className="h-4 w-4" />
+              <span>New Project</span>
             </button>
           </div>
         </div>
 
-        {/* Progress Bar for Free Plan */}
+        {/* Bootstrap Progress Meter for Free Tier */}
         {!isPro && (
-          <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', color: 'var(--text-muted)', marginBottom: '0.4rem', fontWeight: 600 }}>
-              <span>Capacity Meter ({count}/${maxProjects})</span>
-              <span>{count >= maxProjects ? '100% Full (Upgrade required for more)' : `${maxProjects - count} slot(s) remaining`}</span>
+          <div className="mt-5">
+            <div className="mb-1.5 flex justify-between text-xs font-semibold text-slate-400">
+              <span>Capacity Meter ({count} / {maxProjects})</span>
+              <span className={isAtCapacity ? 'text-amber-300' : 'text-slate-400'}>
+                {isAtCapacity
+                  ? '100% Full (Upgrade required for more)'
+                  : `${maxProjects - count} slot(s) remaining`}
+              </span>
             </div>
-            <div className="progress-bar-bg">
+            <div className="progress h-2.5 bg-white/10" role="progressbar" aria-valuenow={usagePercentage} aria-valuemin={0} aria-valuemax={100}>
               <div
-                className="progress-bar-fill"
-                style={{
-                  width: `${usagePercentage}%`,
-                  background: count >= maxProjects ? 'linear-gradient(90deg, #f59e0b, #ef4444)' : undefined,
-                }}
+                className={`progress-bar transition-all duration-300 ${
+                  isAtCapacity
+                    ? 'bg-gradient-to-r from-amber-500 to-rose-500'
+                    : 'bg-gradient-to-r from-indigo-500 to-purple-500'
+                }`}
+                style={{ width: `${usagePercentage}%` }}
               />
             </div>
           </div>
         )}
       </div>
 
-      {/* Filter & Search Bar */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '1rem' }}>
-        
-        {/* Status Filter Tabs */}
-        <div style={{ display: 'flex', gap: '0.5rem', background: 'rgba(15,23,42,0.6)', padding: '4px', borderRadius: '10px', border: '1px solid rgba(255,255,255,0.08)' }}>
-          {['All', 'In Progress', 'Completed', 'On Hold'].map((status) => (
-            <button
-              key={status}
-              onClick={() => setStatusFilter(status)}
-              className={`btn ${statusFilter === status ? 'btn-primary' : 'btn-secondary'}`}
-              style={{ padding: '0.45rem 0.85rem', fontSize: '0.825rem', border: 'none' }}
-            >
-              {status}
-            </button>
+      {/* Filter Pills & Search */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <ul className="nav nav-pills gap-1.5 rounded-xl border border-white/10 bg-slate-900/70 p-1">
+          {STATUS_OPTIONS.map((status) => (
+            <li key={status} className="nav-item">
+              <button
+                type="button"
+                onClick={() => setStatusFilter(status)}
+                className={`nav-link px-3 py-1.5 text-xs font-semibold transition ${
+                  statusFilter === status
+                    ? 'active bg-indigo-600 text-white'
+                    : 'text-slate-300 hover:bg-white/5 hover:text-white'
+                }`}
+              >
+                {status}
+              </button>
+            </li>
           ))}
-        </div>
+        </ul>
 
-        {/* Search Input */}
-        <div style={{ position: 'relative', width: '100%', maxWidth: '320px' }}>
-          <Search style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', width: '16px', height: '16px', color: 'var(--text-subtle)' }} />
+        <div className="position-relative w-full sm:w-80">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
           <input
-            type="text"
+            type="search"
+            aria-label="Search projects"
             placeholder="Search projects..."
-            className="form-input"
-            style={{ paddingLeft: '2.4rem', fontSize: '0.875rem' }}
+            className="form-control border-white/10 bg-slate-900/90 ps-5 py-2 text-sm text-white placeholder:text-slate-500"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
         </div>
-
       </div>
 
       {/* Projects Grid */}
       {loading ? (
-        <div style={{ textAlign: 'center', padding: '4rem 1rem', color: 'var(--text-muted)' }}>
-          <Layers style={{ width: '36px', height: '36px', opacity: 0.4, animation: 'pulse 1.5s infinite' }} />
-          <p style={{ marginTop: '0.75rem' }}>Loading workspace projects...</p>
+        <div className="py-16 text-center text-slate-400">
+          <Layers className="mx-auto h-9 w-9 animate-pulse opacity-40" />
+          <p className="mt-3 text-sm">Loading workspace projects...</p>
         </div>
       ) : filteredProjects.length === 0 ? (
-        <div className="glass-card" style={{ padding: '4rem 2rem', textAlign: 'center' }}>
-          <Layers style={{ width: '48px', height: '48px', opacity: 0.3, margin: '0 auto 1rem auto' }} />
-          <h3 style={{ fontSize: '1.25rem', fontWeight: 700 }}>No Projects Found</h3>
-          <p style={{ fontSize: '0.875rem', color: 'var(--text-muted)', marginTop: '0.25rem', marginBottom: '1.5rem' }}>
-            {search ? `No projects matching "${search}"` : 'Get started by creating your first project!'}
+        <div className="pb-glass-card px-6 py-16 text-center">
+          <Layers className="mx-auto mb-3 h-12 w-12 text-slate-500 opacity-40" />
+          <h3 className="text-xl font-bold text-white">No Projects Found</h3>
+          <p className="mx-auto mt-1 mb-5 max-w-md text-sm text-slate-400">
+            {search ? `No projects matching "${search}".` : 'Get started by creating your first project.'}
           </p>
-          <button onClick={openProjectModal} className="btn btn-primary">
-            <FolderPlus style={{ width: '18px', height: '18px' }} />
-            Create Project
+          <button
+            type="button"
+            onClick={openProjectModal}
+            className="btn btn-primary inline-flex items-center gap-2 rounded-lg bg-indigo-600 border-0 px-4 py-2 text-sm font-semibold"
+          >
+            <FolderPlus className="h-4 w-4" />
+            <span>Create Project</span>
           </button>
         </div>
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: '1.25rem' }}>
-          {filteredProjects.map((project) => (
-            <div key={project._id} className="glass-card" style={{ padding: '1.5rem', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', minHeight: '200px' }}>
-              <div>
-                <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '0.75rem', marginBottom: '0.75rem' }}>
-                  <h3 style={{ fontSize: '1.15rem', fontWeight: 700, color: '#fff', wordBreak: 'break-word' }}>
-                    {project.title}
-                  </h3>
-                  <span
-                    className={`status-badge ${
-                      project.status === 'Completed'
-                        ? 'status-completed'
-                        : project.status === 'On Hold'
-                        ? 'status-on-hold'
-                        : 'status-in-progress'
-                    }`}
-                  >
-                    {project.status === 'Completed' ? (
-                      <CheckCircle2 style={{ width: '12px', height: '12px', display: 'inline', marginRight: '4px' }} />
-                    ) : project.status === 'On Hold' ? (
-                      <PauseCircle style={{ width: '12px', height: '12px', display: 'inline', marginRight: '4px' }} />
-                    ) : (
-                      <Clock style={{ width: '12px', height: '12px', display: 'inline', marginRight: '4px' }} />
+        <div className="row g-4">
+          {filteredProjects.map((project) => {
+            const meta = STATUS_STYLES[project.status] || STATUS_STYLES['In Progress'];
+            const StatusIcon = meta.Icon;
+
+            return (
+              <div key={project._id} className="col-12 col-md-6 col-xl-4">
+                <article className="pb-glass-card flex h-full min-h-[200px] flex-col justify-between p-5">
+                  <div>
+                    <div className="mb-3 flex items-start justify-between gap-3">
+                      <h3 className="m-0 break-words text-lg font-bold text-white">
+                        {project.title}
+                      </h3>
+                      <span
+                        className={`badge shrink-0 d-inline-flex align-items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold ${meta.badgeClass}`}
+                      >
+                        <StatusIcon className="h-3 w-3" />
+                        <span>{project.status}</span>
+                      </span>
+                    </div>
+
+                    <p className="mb-4 text-sm leading-relaxed text-slate-400">
+                      {project.description || 'No description provided for this project.'}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center justify-between border-t border-white/10 pt-3">
+                    <time
+                      dateTime={project.createdAt}
+                      className="text-xs text-slate-500"
+                    >
+                      Created {new Date(project.createdAt).toLocaleDateString()}
+                    </time>
+
+                    {canDelete && (
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(project._id, project.title)}
+                        title="Delete Project"
+                        aria-label={`Delete ${project.title}`}
+                        className="btn btn-sm btn-outline-danger rounded-lg border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-rose-400 hover:bg-rose-500/20"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
                     )}
-                    {project.status}
-                  </span>
-                </div>
-
-                <p style={{ fontSize: '0.875rem', color: 'var(--text-muted)', lineHeight: 1.5, marginBottom: '1.25rem' }}>
-                  {project.description || 'No description provided for this project.'}
-                </p>
+                  </div>
+                </article>
               </div>
-
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingTop: '0.75rem', borderTop: '1px solid rgba(255,255,255,0.06)' }}>
-                <span style={{ fontSize: '0.75rem', color: 'var(--text-subtle)' }}>
-                  Created {new Date(project.createdAt).toLocaleDateString()}
-                </span>
-
-                <button
-                  onClick={() => handleDelete(project._id, project.title)}
-                  className="btn btn-danger"
-                  style={{ padding: '0.4rem 0.6rem', fontSize: '0.75rem' }}
-                  title="Delete Project"
-                >
-                  <Trash2 style={{ width: '14px', height: '14px' }} />
-                </button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
-
-    </div>
+    </section>
   );
 };
 
